@@ -1,0 +1,129 @@
+name: build-windows-exe
+
+# Build portable Windows .exe (dual: GUI + CLI) untuk fingerbreak
+# Trigger: push ke main ATAU tag v* ATAU manual
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller customtkinter darkdetect
+
+      - name: Download ffmpeg + ffprobe portable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          $urls = @(
+            "https://github.com/GyanD/codexffmpeg/releases/download/7.1/ffmpeg-7.1-essentials_build.zip",
+            "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          )
+          $ok = $false
+          foreach ($u in $urls) {
+            try {
+              Write-Host "coba: $u"
+              Invoke-WebRequest -Uri $u -OutFile ff.zip -UseBasicParsing -TimeoutSec 300
+              Expand-Archive ff.zip -DestinationPath ffx -Force
+              $ff = Get-ChildItem ffx -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+              $fp = Get-ChildItem ffx -Recurse -Filter ffprobe.exe | Select-Object -First 1
+              if ($ff -and $fp) {
+                Copy-Item $ff.FullName bin\ffmpeg.exe -Force
+                Copy-Item $fp.FullName bin\ffprobe.exe -Force
+                $ok = $true
+                break
+              }
+            } catch { Write-Host "gagal: $_" }
+          }
+          if (-not $ok) { throw "ffmpeg nol bisa di-download" }
+          Get-ChildItem bin | Select-Object Name,Length | Format-Table -AutoSize
+
+      - name: Download fpcalc (Chromaprint)
+        shell: pwsh
+        run: |
+          $urls = @(
+            "https://github.com/acoustid/chromaprint/releases/download/v1.5.1/chromaprint-fpcalc-1.5.1-windows-x86_64.zip"
+          )
+          $ok = $false
+          foreach ($u in $urls) {
+            try {
+              Invoke-WebRequest -Uri $u -OutFile fp.zip -UseBasicParsing -TimeoutSec 180
+              Expand-Archive fp.zip -DestinationPath fpx -Force
+              $ex = Get-ChildItem fpx -Recurse -Filter fpcalc.exe | Select-Object -First 1
+              if ($ex) {
+                Copy-Item $ex.FullName bin\fpcalc.exe -Force
+                # bundle DLL chromaprint di sebelahnya
+                Get-ChildItem $ex.Directory -Filter *.dll | ForEach-Object {
+                  Copy-Item $_.FullName bin\ -Force
+                }
+                $ok = $true
+                break
+              }
+            } catch { Write-Host "gagal: $_" }
+          }
+          if (-not $ok) { throw "fpcalc nol bisa di-download" }
+          Get-ChildItem bin | Select-Object Name,Length | Format-Table -AutoSize
+
+      - name: Build exe dual GUI windowed + CLI console
+        run: python -m PyInstaller --clean --noconfirm fingerbreak.spec
+
+      - name: Verifikasi exe hasil build
+        shell: pwsh
+        run: |
+          Get-ChildItem dist\ | Select-Object Name,Length | Format-Table -AutoSize
+          if (-not (Test-Path dist\fingerbreak.exe))     { throw "fingerbreak.exe (GUI) TIDAK ada" }
+          if (-not (Test-Path dist\fingerbreak-cli.exe)) { throw "fingerbreak-cli.exe TIDAK ada" }
+          $gui = (Get-Item dist\fingerbreak.exe).Length
+          if ($gui -lt 5000000) { throw "fingerbreak.exe terlalu kecil ($gui) - build gagal" }
+
+      - name: Assemble portable package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path pack | Out-Null
+          Copy-Item dist\fingerbreak.exe pack\ -Force
+          Copy-Item dist\fingerbreak-cli.exe pack\ -Force
+          # sertakan binari pendukung biar _which() fallback tetap jalan
+          if (Test-Path bin\ffmpeg.exe)  { Copy-Item bin\ffmpeg.exe  pack\ -Force }
+          if (Test-Path bin\ffprobe.exe) { Copy-Item bin\ffprobe.exe pack\ -Force }
+          if (Test-Path bin\fpcalc.exe)  { Copy-Item bin\fpcalc.exe  pack\ -Force }
+          Get-ChildItem bin -Filter *.dll -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName pack\ -Force
+          }
+          Copy-Item README.md pack\ -Force -ErrorAction SilentlyContinue
+          Copy-Item run.bat   pack\ -Force -ErrorAction SilentlyContinue
+          Compress-Archive -Path pack\* -DestinationPath fingerbreak-win-portable.zip -Force
+          Get-Item fingerbreak-win-portable.zip | Select-Object Name,Length | Format-Table -AutoSize
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fingerbreak-win-portable
+          path: fingerbreak-win-portable.zip
+          retention-days: 30
+
+      - name: Release (kalau tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: fingerbreak-win-portable.zip
+          generate_release_notes: true

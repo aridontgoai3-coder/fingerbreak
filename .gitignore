@@ -1,0 +1,18 @@
+# build artifacts
+build/
+dist/
+*.spec.bak
+__pycache__/
+*.pyc
+
+# test audio (jangan commit)
+test_*.mp3
+test_*.flac
+test_*.wav
+rnd*.mp3
+
+# zip besar
+*.zip
+
+# binari lokal (di-download CI, bukan di-commit)
+bin/
